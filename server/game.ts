@@ -27,25 +27,26 @@ async function snapshot(db:any,r:any,me:any){
  const everyone=mm.map((m:any)=>({id:m.id,name:m.name,roleId:m.role_id,ready:!!m.ready,online:m.id===me.id||m.last_seen>now()-70000,ack:pp.some((p:any)=>p.member_id===m.id&&p.kind==='intro'),shared:pp.some((p:any)=>p.member_id===m.id&&p.kind==='share'&&p.round===r.round),submitted:nn.some((n:any)=>n.member_id===m.id&&n.round===r.round)}));
  const phase=r.phase,round=r.round,started=phase!=='lobby';
  const myRole=role?{id:role.id,name:role.name,tag:role.tag,image:role.image,intro:role.intro,secret:role.secret,goal:role.goal,opening:role.opening,fact:role.fact,clues:started?role.clues.slice(0,round+1):[],questions:role.questions}:null;
- const released=phase==='round'||phase==='answers'?[
- ...everyone.filter((m:any)=>m.shared).map((m:any)=>({name:m.name,roleName:D.roles.find(x=>x.id===m.roleId)?.name,text:D.roles.find(x=>x.id===m.roleId)?.clues[round],system:false})),
- ...bots.map(b=>({name:'系統角色',roleName:b.name,text:b.clues[round],system:true}))
- ]:[];
+ const releasesFor=(index:number)=>[
+  ...everyone.filter((m:any)=>pp.some((p:any)=>p.member_id===m.id&&p.kind==='share'&&p.round===index)).map((m:any)=>({name:m.name,roleName:D.roles.find(x=>x.id===m.roleId)?.name,text:D.roles.find(x=>x.id===m.roleId)?.clues[index],system:false})),
+  ...bots.map(b=>({name:'系統角色',roleName:b.name,text:b.clues[index],system:true}))
+ ];
+ const released=phase==='round'||phase==='answers'?releasesFor(round):[];
  const rr=D.rounds[round];
  const directions=[
   ['先追查誰准許路得留在這片田。','先查麥穗怎麼從禾捆到了路得的手中。'],
   ['先把波阿斯與更近親屬的資格排出順序。','先問贖地的提議增加了什麼條件。'],
   ['先辨認那隻鞋在交易中代表什麼。','先找出誰見證了城門口的承諾。']
  ];
- const systemDecision=bots.length?{
-  role:bots[round%bots.length].name,
-  text:directions[round][(r.code.charCodeAt(round)+round)%2]
+ const decisionFor=(index:number)=>bots.length?{
+  role:bots[index%bots.length].name,
+  text:directions[index][(r.code.charCodeAt(index)+index)%2]
  }:null;const canEvidence=phase==='answers'||phase==='round'&&r.step==='discuss';
  return {room:{code:r.code,setCode:r.set_code,name:r.name,capacity:r.capacity,mode:r.capacity===1?'solo':'group',phase,round,step:r.step,hint:r.hint,version:r.version,changedAt:r.changed_at},me:{id:me.id,name:my.name,role:myRole},roles:D.roles.map(x=>({id:x.id,name:x.name,tag:x.tag})),members:everyone,bots:started?bots.map(b=>({id:b.id,name:b.name,tag:b.tag})):[],released,
  intro:phase==='intro'?{setup:D.setup,rules:D.rules,disclosure:D.disclosure}:null,
- current:phase==='round'?{systemDecision,title:rr.title,image:rr.image,time:rr.time,opening:rr.opening,goal:rr.goal,questions:rr.questions,cards:canEvidence?rr.cards:[],hints:r.hint?[rr.release,`請把推論連回${rr.evidence.split('；')[0]}，並說明證據能支持什麼。`,rr.questions.join(' ')].slice(0,r.hint):[]}:null,
+ current:phase==='round'?{systemDecision:decisionFor(round),title:rr.title,image:rr.image,time:rr.time,opening:rr.opening,goal:rr.goal,questions:rr.questions,cards:canEvidence?rr.cards:[],hints:r.hint?[rr.release,`請把推論連回${rr.evidence.split('；')[0]}，並說明證據能支持什麼。`,rr.questions.join(' ')].slice(0,r.hint):[]}:null,
  notes:nn.filter((n:any)=>n.round<round||canEvidence&&n.round===round).map((n:any)=>({memberId:n.member_id,name:mm.find((m:any)=>m.id===n.member_id)?.name||'組員',round:n.round,body:n.body,evidence:JSON.parse(n.evidence)})),
- answers:phase==='answers'?{rounds:D.rounds.map(x=>({title:x.title,answer:x.answer,evidence:x.evidence})),epilogue:D.epilogue,reflection:D.reflection,theology:D.theology}:null};
+ answers:phase==='answers'?{rounds:D.rounds.map((x,i)=>({title:x.title,image:x.image,answer:x.answer,evidence:x.evidence,cards:x.cards.map(({id,title})=>({id,title})),shares:releasesFor(i),systemDecision:decisionFor(i)})),epilogue:D.epilogue,reflection:D.reflection,theology:D.theology}:null};
 }
 async function limited(db:any,req:Request,suffix:string,max:number){const ip=req.headers.get('cf-connecting-ip')||req.headers.get('x-real-ip')||'local';const key=await hash(`${ip}:${suffix}:${Math.floor(now()/900000)}`);const v=await db.prepare('INSERT INTO game_rate(id,count) VALUES(?,1) ON CONFLICT(id) DO UPDATE SET count=count+1 RETURNING count').bind(key).first();if(v.count>max)throw new GameError('操作較頻繁，請稍後再試',429);}
 export async function handle(req:Request,db:any,sheet?:{url?:string;secret?:string}){try{
