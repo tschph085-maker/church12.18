@@ -17,3 +17,6 @@ body[data-phase="event"] .shade,body[data-phase="glean"] .shade{background:linea
 body[data-scene="5"]{--gold:#ecd29a}
 @media(max-width:860px){.scene-window>img{height:220px}.scene-window figcaption{padding:30px 16px 14px}.scene-window figcaption strong{font-size:20px}.scene-window figcaption span{font-size:12px}.scene-window .quiet{font-size:12px;padding:7px 10px}.scene-window{margin-bottom:23px}}
 @media(max-width:430px){.scene-window>img{height:205px}.scene-window figcaption{gap:8px;padding:30px 12px 12px}.scene-window figcaption strong{font-size:18px}.scene-window figcaption span{font-size:11px}.scene-window .quiet{padding:6px 7px;font-size:11px}}
+
+.home-review { margin-top:2.5rem; border-top:1px solid var(--edge); padding-top:1.5rem; }
+.home-review h2 { color:var(--gold); margin-bottom:.5rem; }
