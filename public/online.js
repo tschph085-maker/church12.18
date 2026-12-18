@@ -1,0 +1,105 @@
+(function(){
+'use strict';
+const $=s=>document.querySelector(s),screen=$('#screen'),modal=$('#modal'),storageKey='ruth-online-sessions-v1',draftKey='ruth-online-drafts-v1';
+const h=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+let sessions={},drafts={},active=null,view=null,signature='',polling=false,busy=false,returnFocus=null,toastTimer;
+try{sessions=JSON.parse(localStorage.getItem(storageKey)||'{}')||{};drafts=JSON.parse(localStorage.getItem(draftKey)||'{}')||{};}catch{}
+function persist(){try{localStorage.setItem(storageKey,JSON.stringify(sessions));localStorage.setItem(draftKey,JSON.stringify(drafts));}catch{}}
+function toast(s){$('#toast').textContent=s;$('#toast').classList.add('visible');clearTimeout(toastTimer);toastTimer=setTimeout(()=>$('#toast').classList.remove('visible'),4500);}
+function show(t,s){returnFocus=document.activeElement;$('#modalTitle').textContent=t;$('#modalBody').innerHTML=s;if(!modal.open)modal.showModal();$('#closeModal').focus();}
+function connection(s){$('#connection').textContent=s;}
+async function api(path,body,credential=active){const init={headers:{},cache:'no-store'};if(credential?.token)init.headers.Authorization='Bearer '+credential.token;if(body!==undefined){init.method='POST';init.headers['Content-Type']='application/json';init.body=JSON.stringify(body);}let response;try{response=await fetch('/api/game/'+path,init);}catch{throw Error('連線中斷，請確認網路後再試。你的角色仍會保留。');}let data;try{data=await response.json();}catch{throw Error('服務暫時無法回應，請稍後再試。');}if(!response.ok){const e=Error(data.error||'操作未完成');e.status=response.status;throw e;}return data;}
+function entry(mode){
+ view=null;
+ signature='';
+ $('#myRole').hidden=true;
+ connection('線上劇本');
+ $('.landscape').style.backgroundImage="url('/scenes/07-gate.jpg')";
+ const query=new URL(location.href).searchParams;
+ const roomCode=query.get('room')||'';
+ const eventCode=query.get('event')||'';
+ mode=mode||(roomCode||eventCode?'group':'menu');
+ const hero='<section class="o-hero"><p class="eyebrow">路得記角色推理</p><h1>麥穗與那隻鞋</h1><p>從麥田走到城門，跟著角色的線索拼出故事。</p></section>';
+ if(mode==='menu'){
+  screen.innerHTML=hero+`<div class="entry-grid">
+   <section class="entry"><h2>小組模式</h2><p>建立1至5組。每組4至6人，各自選角，由系統補位。</p><button class="primary" id="groupMode">進入小組模式</button></section>
+   <section class="entry"><h2>個人闖關</h2><p>選一位角色，讓系統扮演其他人物，陪你推理三輪。</p><button class="primary" id="soloMode">開始個人闖關</button></section>
+  </div>${resumeButtons()}`;
+  $('#groupMode').onclick=()=>entry('group');
+  $('#soloMode').onclick=()=>entry('solo');
+ }else if(mode==='solo'){
+  screen.innerHTML=hero+`<button class="quiet" id="modeBack">回到模式選擇</button>
+  <div class="entry-grid"><form class="entry" id="soloForm"><h2>個人闖關</h2>
+  <label class="field-label" for="soloName">你的暱稱</label><input class="input" id="soloName" maxlength="24" required>
+  <div class="actions"><button class="primary">前往選角</button></div></form></div>`;
+  $('#soloForm').onsubmit=e=>{e.preventDefault();join('create',{mode:'solo',name:$('#soloName').value});};
+ }else{
+  screen.innerHTML=hero+`<button class="quiet" id="modeBack">回到模式選擇</button><div class="entry-grid">
+   ${roomCode||eventCode?'':`<form class="entry" id="createForm"><h2>建立小組活動</h2>
+   <label class="field-label" for="groupName">活動名稱</label><input class="input" id="groupName" maxlength="24" required>
+   <label class="field-label" for="createName">你的暱稱</label><input class="input" id="createName" maxlength="24" required>
+   <label class="field-label" for="groupCount">分成幾組？</label><select class="select" id="groupCount">${[1,2,3,4,5].map(n=>`<option value="${n}">${n}組</option>`).join('')}</select>
+   <label class="field-label" for="capacity">每組玩家人數</label><select class="select" id="capacity">${[4,5,6].map(n=>`<option value="${n}">${n}人</option>`).join('')}</select>
+   <div class="actions"><button class="primary">建立並加入第一組</button></div></form>`}
+   ${roomCode||eventCode?`<form class="entry" id="joinForm"><h2>加入小組</h2>
+   <label class="field-label" for="joinName">你的暱稱</label><input class="input" id="joinName" maxlength="24" required>
+   <div id="roomPicker"><input type="hidden" id="roomCode" value="${h(roomCode)}"></div>
+   <div class="actions"><button class="primary" id="joinButton">前往選角</button></div></form>`:''}</div>${resumeButtons()}`;
+  if($('#createForm'))$('#createForm').onsubmit=e=>{e.preventDefault();join('create',{groupName:$('#groupName').value,name:$('#createName').value,capacity:+$('#capacity').value,groupCount:+$('#groupCount').value});};
+  if($('#joinForm'))$('#joinForm').onsubmit=e=>{e.preventDefault();join('join',{code:$('#roomCode').value.trim().toUpperCase(),name:$('#joinName').value});};
+  if(eventCode)loadGroups(eventCode,$('#roomPicker'));
+ }
+ $('#modeBack')?.addEventListener('click',()=>{history.replaceState(null,'','/mystery');entry('menu');});
+ document.querySelectorAll('[data-resume]').forEach(b=>b.onclick=()=>restore(b.dataset.resume));
+}
+function resumeButtons(){
+ const codes=Object.keys(sessions).filter(k=>/^[A-HJ-NP-Z2-9]{7}$/.test(k));
+ return codes.length?`<details><summary>繼續之前的遊戲</summary><div class="actions">${codes.map(k=>`<button type="button" class="quiet" data-resume="${h(k)}">${h(k)}</button>`).join('')}</div></details>`:'';
+}
+async function loadGroups(code,container){
+ const button=$('#joinButton');
+ button.disabled=true;
+ try{
+  const {groups}=await api('groups?code='+encodeURIComponent(code),undefined,null);
+  if(!container.isConnected)return;
+  const available=groups.some(g=>g.phase==='lobby'&&g.players<g.capacity);
+  container.innerHTML=`<label class="field-label" for="roomCode">選擇小組</label><select class="select" id="roomCode" required>${groups.map(g=>`<option value="${h(g.code)}" ${g.phase!=='lobby'||g.players>=g.capacity?'disabled':''}>${h(g.name)}（${g.players}/${g.capacity}）</option>`).join('')}</select>`;
+  button.disabled=!available;
+ }catch(error){if(container.isConnected)container.innerHTML=`<p class="error">${h(error.message)}</p>`;}
+}
+async function join(type,body){if(busy)return;busy=true;document.querySelectorAll('form button').forEach(b=>b.disabled=true);try{const r=await api(type,body,null);active={code:r.code,token:r.token};sessions[r.code]=active;persist();history.replaceState(null,'','/mystery?room='+r.code);apply(r.snapshot,true);}catch(e){toast(e.message);}finally{busy=false;document.querySelectorAll('form button').forEach(b=>b.disabled=false);}}
+async function restore(code){active=sessions[code];if(!active){entry();return;}screen.innerHTML='<p class="loading">正在恢復你的小組與角色……</p>';try{apply(await api('state?code='+code),true);history.replaceState(null,'','/mystery?room='+code);}catch(e){if(e.status===401||e.status===404){delete sessions[code];persist();active=null;entry();}else screen.innerHTML=`<p class="error">${h(e.message)}</p><button class="primary" id="retry">重新連線</button>`;$('#retry')?.addEventListener('click',()=>restore(code));toast(e.message);}}
+async function action(type,extra={}){if(busy||!active)return;busy=true;document.querySelectorAll('[data-action],#submitNote,#ready,#claimButton').forEach(b=>b.disabled=true);try{const r=await api('action',{code:active.code,type,round:view?.room.round,...extra});if(r.left){delete sessions[active.code];persist();active=null;history.replaceState(null,'','/mystery');entry();}else apply(r,true);}catch(e){toast(e.message);await poll(true);}finally{busy=false;if(view)render(true);}}
+function roleName(id){return view.roles.find(r=>r.id===id)?.name||'尚未選角';}
+function memberPanel(){const r=view.room;return `<section class="o-panel"><h2>同組玩家 ${view.members.length}／${r.capacity}</h2>${view.members.map(m=>`<div class="member"><div><strong>${h(m.name)}${m.id===view.me.id?'（你）':''}</strong><small>${h(roleName(m.roleId))}${m.online?'':' · 暫時離線'}</small></div><span class="state">${r.phase==='lobby'?(m.ready?'已準備':'選角中'):r.phase==='intro'?(m.ack?'已了解':'閱讀中'):r.phase==='round'?(r.step==='share'?(m.shared?'已分享':'準備分享'):(m.submitted?'已提交':'推理中')):'完成'}</span></div>`).join('')}${view.bots.map(b=>`<div class="member"><div><strong>${h(b.name)}</strong><small>系統補位角色</small></div><span class="state">系統帶入資訊</span></div>`).join('')}<p class="smallnote">每位真人都完成目前步驟後，系統會自動帶大家繼續。</p></section>`;}
+function top(){if(view.room.mode==='solo')return '<div class="room-top"><h1>個人闖關</h1></div>';return `<div class="room-top"><div><p class="o-badge">系統主持的小組故事</p><h1>${h(view.room.name)}</h1><p class="room-code">房間代碼<b>${h(view.room.code)}</b></p></div><div class="code-actions"><button class="quiet" id="copyCode">複製代碼</button><button class="quiet" id="copyLink">複製本組邀請</button>${view.room.setCode?`<button class="quiet" id="copyEvent">複製活動連結</button>`:''}</div></div>`;}
+function my(){return view.members.find(m=>m.id===view.me.id);}
+function apply(data,force=false){const next=JSON.stringify(data);connection('已同步');if(next===signature&&!force)return;const phase=view?.room.phase,step=view?.room.step,round=view?.room.round;view=data;signature=next;render(force||phase!==data.room.phase||step!==data.room.step||round!==data.room.round);}
+function draftId(){return view.room.code+':'+view.me.id+':'+view.room.round;}
+function render(focus=false){if(!view)return;const oldFocus=document.activeElement?.id,selection=oldFocus==='answer'?[$('#answer').selectionStart,$('#answer').selectionEnd]:null,scroll=window.scrollY,r=view.room,me=my();$('#myRole').hidden=!view.me.role;document.body.dataset.phase='result';$('.landscape').style.backgroundImage=`url('/${r.phase==='lobby'?'scenes/07-gate.jpg':r.phase==='answers'?'scenes/08-home.jpg':view.current?.image||'scenes/01-moab.jpg'}')`;
+ let body='';
+ if(r.phase==='lobby'){
+ body=`<div class="o-columns"><section><p class="eyebrow">先選角色，再一起出發</p><h2 class="o-title">你想從誰的眼睛，看這段故事？</h2><p class="o-lead">每人一個角色，已被選走的角色會即時顯示。讀完自己的角色卡，再按「我準備好了」。</p><div class="roles-grid">${view.roles.map(role=>{const owner=view.members.find(m=>m.roleId===role.id),mine=owner?.id===view.me.id;return `<button class="role-choice ${mine?'selected':''}" data-role="${h(role.id)}" ${owner&&!mine?'disabled':''}><strong>${h(role.name)}</strong><small>${h(role.tag)}</small><small>${mine?'你已選擇':owner?'由 '+h(owner.name)+' 扮演':'可以選擇'}</small></button>`;}).join('')}</div>${view.me.role?`<div class="actions"><button class="quiet" id="readRole">讀我的角色卡</button><button class="primary" id="ready" data-action ${me.ready?'data-unready="1"':''}>${me.ready?'取消準備':'我準備好了'}</button></div>`:''}<p class="status-callout">${r.mode==='solo'?'選好角色即可開始，其餘五個角色由系統扮演。':`等待 ${r.capacity} 位玩家選角並準備。${r.capacity<6?`其餘${6-r.capacity}個角色由系統補上。`:''}`}</p><div class="actions"><button class="quiet" id="leave">離開這個小組</button></div></section><aside id="members">${memberPanel()}<div class="system-line">${r.mode==='solo'?'系統主持會陪你完成三輪。':'系統主持：分享活動連結讓朋友選組。組員準備後自動開場。'}</div></aside></div>`;
+ }else if(r.phase==='intro'){
+ body=`<div class="o-columns"><section><p class="eyebrow">所有人已選角 · 系統開場</p><h2 class="o-title">歡迎入座，故事由你們一起拼起。</h2><p class="o-lead">${h(view.intro.setup)}</p><div class="system-line">系統主持：每個人只知道部分資訊。等我發出本輪資訊，請依序分享；再一起看公開線索，寫下有證據的推論。無需另找一位主持人。</div><details><summary>一起確認遊戲約定</summary><ul class="questions">${view.intro.rules.map(t=>`<li>${h(t)}</li>`).join('')}</ul><p class="smallnote">${h(view.intro.disclosure)}</p></details><div class="actions"><button class="primary" data-action id="ack" ${me.ack?'disabled':''}>${me.ack?'已準備入戲，等待組員':'我已了解，準備入戲'}</button></div></section><aside id="members">${memberPanel()}</aside></div>`;
+ }else if(r.phase==='round'){
+ const c=view.current,sharing=r.step==='share',sent=view.notes.find(n=>n.memberId===view.me.id&&n.round===r.round),saved=drafts[draftId()]||{body:sent?.body||'',evidence:sent?.evidence||[]};
+ body=`<img class="round-art" src="/${h(c.image)}" alt="${h(c.title)}的經文情境插畫"><p class="eyebrow">第${r.round+1}輪／3 · ${sharing?'角色分享':'證據討論與推論'}</p><h2 class="o-title">${h(c.title)}</h2><div class="system-line">${sharing?`系統主持：${h(c.opening)}<br>現在請讀自己的本輪資訊，依組員順序分享。分享後按下確認，我會接著發出公開線索。`:'系統主持：各位的資訊已到齊，我已發出本輪公開線索。請一起討論，再各自提交一段推論並勾選依據。所有人提交後，我會自動帶大家前進。'}</div>${c.systemDecision?`<p class="hint">系統扮演的${h(c.systemDecision.role)}提議「${h(c.systemDecision.text)}」</p>`:''}<div class="o-columns"><section>${sharing?`<div class="role-clue"><h2>只給你的本輪資訊 · ${h(view.me.role.name)}</h2><p>${h(view.me.role.clues[r.round])}</p></div><div class="actions"><button class="primary" data-action id="share" ${me.shared?'disabled':''}>${me.shared?'已分享，等待組員':'我已分享本輪資訊'}</button></div><h2 class="o-title">桌上已分享的聲音</h2>${releasedHTML()}`:`<div class="evidence-list">${c.cards.map(card=>`<article class="evidence-card"><h3>${h(card.id)}　${h(card.title)}</h3><p>${h(card.text)}</p><small>${h(card.ref)}</small></article>`).join('')}</div><details><summary>回看本輪角色分享</summary>${releasedHTML()}</details><h2 class="o-title">把線索連成一個說得通的答案</h2><ol class="questions">${c.questions.map(q=>`<li>${h(q)}</li>`).join('')}</ol>${sent?`<div class="status-callout">你已提交，可在本輪結束前修改。等待其他組員……</div>`:''}<label class="field-label" for="answer">我的推論（會分享給同組組員）</label><textarea class="answer" id="answer" maxlength="1500" placeholder="我們認為……，因為這些證據……">${h(saved.body)}</textarea><p class="field-label">勾選至少一張支持推論的線索</p><div class="evidence-picks">${c.cards.map(card=>`<label class="pick"><input type="checkbox" class="evidence-check" value="${h(card.id)}" ${saved.evidence.includes(card.id)?'checked':''}>${h(card.id)}</label>`).join('')}</div><button class="primary" data-action id="submitNote">${sent?'更新我的推論':'提交推論，準備下一輪'}</button><h2 class="o-title">同組已提交的推論</h2>${notesHTML(r.round)}`}</section><aside><div id="members">${memberPanel()}</div><section class="o-panel" style="margin-top:20px"><h2>系統提示</h2>${c.hints.length?c.hints.map(t=>`<p class="hint">${h(t)}</p>`).join(''):'<p class="smallnote">需要時可以請系統給一個提示，全組都會看見。</p>'}<button class="quiet" id="hint" data-action ${r.hint>=3?'disabled':''}>${r.hint>=3?'本輪提示已全部提供':'請系統給提示'}</button><p class="smallnote">參考討論時間：${h(c.time)}。不用趕，系統等大家完成才前進。</p></section></aside></div>`;
+ }else{
+ const a=view.answers;body=`<p class="eyebrow">三輪完成 · 系統揭曉</p><h2 class="o-title">真相，由每一份資訊拼起。</h2><div class="system-line">系統主持：謝謝你們一起走到這裡。先看看各自的推論，再對照經文。現在可以放下角色，回到自己。</div>${a.rounds.map((round,i)=>`<section class="answer-block"><h2>${h(round.title)}</h2><details><summary>回看小組推論</summary>${notesHTML(i)}</details><p>${h(round.answer)}</p><small>證據：${h(round.evidence)}</small></section>`).join('')}<section class="answer-block"><h2>故事的後續與今天的我們</h2><p>${h(a.epilogue)}</p><p>${h(a.theology)}</p><ol class="questions">${a.reflection.map(t=>`<li>${h(t)}</li>`).join('')}</ol><div class="actions"><button class="primary" id="download">下載小組推理手記</button><button class="quiet" id="newRoom">再開一個小組</button></div></section>`;
+ }
+ screen.innerHTML=top()+body;$('#copyCode')?.addEventListener('click',()=>copy(view.room.code));$('#copyLink')?.addEventListener('click',()=>copy(location.origin+'/mystery?room='+view.room.code));$('#copyEvent')?.addEventListener('click',()=>copy(location.origin+'/mystery?event='+view.room.setCode));document.querySelectorAll('[data-role]').forEach(b=>b.onclick=()=>action('role',{roleId:b.dataset.role}));$('#readRole')?.addEventListener('click',roleCard);$('#ready')?.addEventListener('click',()=>action('ready',{ready:!my().ready}));$('#leave')?.addEventListener('click',leave);$('#ack')?.addEventListener('click',()=>action('intro'));$('#share')?.addEventListener('click',()=>action('share'));$('#hint')?.addEventListener('click',()=>action('hint'));
+ const saveDraft=()=>{if(!$('#answer'))return;drafts[draftId()]={body:$('#answer').value,evidence:[...document.querySelectorAll('.evidence-check:checked')].map(b=>b.value)};persist();};$('#answer')?.addEventListener('input',saveDraft);document.querySelectorAll('.evidence-check').forEach(b=>b.onchange=saveDraft);$('#submitNote')?.addEventListener('click',()=>{saveDraft();action('submit',drafts[draftId()]);});$('#download')?.addEventListener('click',download);$('#newRoom')?.addEventListener('click',()=>{active=null;history.replaceState(null,'','/mystery');entry();});
+ if(!focus&&oldFocus==='answer'&&$('#answer')){$('#answer').focus({preventScroll:true});if(selection)$('#answer').setSelectionRange(...selection);window.scrollTo(0,scroll);}else if(focus){screen.focus({preventScroll:true});window.scrollTo(0,0);}else window.scrollTo(0,scroll);
+}
+function releasedHTML(){return view.released.length?view.released.map(p=>`<article class="released"><h3>${h(p.roleName)} · ${h(p.name)}</h3><p>${h(p.text)}</p></article>`).join(''):'<p class="smallnote">還沒有分享的資訊，請第一位組員開始。</p>';}
+function notesHTML(round){const ns=view.notes.filter(n=>n.round===round);return ns.length?ns.map(n=>`<article class="submitted-note"><h3>${h(n.name)}</h3><p>${h(n.body)}</p><small>依據 ${n.evidence.map(h).join('、')}</small></article>`).join(''):'<p class="smallnote">還沒有提交的推論。</p>';}
+function roleCard(){const r=view?.me.role;if(!r)return;show(r.name+' · 我的角色',`<p class="o-badge">${h(r.tag)}</p><p>${h(r.intro)}</p><h3>只有你先知道</h3><p>${h(r.secret)}</p><h3>你的任務</h3><p>${h(r.goal)}</p><h3>入場第一句</h3><p>「${h(r.opening)}」</p>${r.clues.length?`<h3>系統目前發給你的資訊</h3>${r.clues.map(c=>`<p class="role-private">${h(c)}</p>`).join('')}`:'<p class="smallnote">開始後，系統會按輪次發放你的資訊。其他角色的秘密不會傳到你的頁面。</p>'}<p class="smallnote">經文依據：${h(r.fact)}。內心設定與共同聚會為教學創作。</p>`);}
+function leave(){show('離開這個小組？','<p>你目前的角色會讓給其他人。開始後請使用原裝置回到自己的角色。</p><button class="primary" id="confirmLeave">離開小組</button>');$('#confirmLeave').onclick=()=>{modal.close();action('leave');};}
+async function copy(text){try{await navigator.clipboard.writeText(text);toast('已複製');}catch{show('複製資訊',`<p class="o-lead">${h(text)}</p><p>請長按或選取以上文字複製。</p>`);}}
+async function poll(force=false){if(!active||polling||busy&&!force)return;polling=true;try{const s=await api('state?code='+active.code);apply(s,force);}catch(e){connection('連線中斷，正在重試');if(e.status===401){delete sessions[active.code];persist();active=null;entry();toast(e.message);}}finally{polling=false;}}
+function download(){const a=view.answers,parts=['麥穗與那隻鞋｜'+view.room.name,'房間：'+view.room.code,''];a.rounds.forEach((r,i)=>{parts.push(r.title,...view.notes.filter(n=>n.round===i).flatMap(n=>[n.name+'：'+n.body,'證據：'+n.evidence.join('、')]),'經文解答：'+r.answer,'');});parts.push(a.epilogue,a.theology,...a.reflection);const url=URL.createObjectURL(new Blob(['\uFEFF'+parts.join('\n')],{type:'text/plain;charset=utf-8'})),link=document.createElement('a');link.href=url;link.download='麥穗與那隻鞋_'+view.room.code+'_小組手記.txt';link.click();setTimeout(()=>URL.revokeObjectURL(url),1000);}
+$('#myRole').onclick=roleCard;$('#closeModal').onclick=()=>modal.close();modal.addEventListener('close',()=>{if(returnFocus?.isConnected)returnFocus.focus();});$('#guide').onclick=()=>show('系統如何主持？','<ol class="questions"><li>建立1至5組，每組4至6人。分享活動連結讓組員選組，或分享指定小組的房間代碼。</li><li>每人用自己的裝置加入、選擇不同角色，再確認準備。</li><li>系統開場，按輪次發給每人自己的角色資訊。缺少的角色由系統補上。</li><li>每人分享後按確認，系統發出公開線索。可當面討論，或用自己的通話工具交流。</li><li>每人提交推論與依據，全部完成後系統自動進下一輪。</li><li>三輪完成後自動揭曉，帶領思考、退角與代禱。</li></ol><p>小組進度會跨裝置同步。重新整理可恢復角色；請保留原本瀏覽器，不要清除網站資料。每組彼此獨立。</p><p class="smallnote">無需真人主持。遊戲對話與內心設定為教學創作，經文事實另有標示。不提供視訊或語音通話功能。</p>');$('#home').onclick=e=>{e.preventDefault();if(active){toast('你仍在小組中，角色會繼續保留。');}else entry();};
+const requested=new URL(location.href).searchParams.get('room')?.toUpperCase();if(requested&&sessions[requested])restore(requested);else entry();setInterval(()=>poll(),3000);window.addEventListener('online',()=>poll(true));document.addEventListener('visibilitychange',()=>{if(!document.hidden)poll(true);});
+
+})();

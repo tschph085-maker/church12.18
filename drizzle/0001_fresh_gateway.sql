@@ -1,0 +1,1 @@
+ALTER TABLE `game_rooms` ADD `set_code` text;
