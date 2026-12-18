@@ -49,13 +49,49 @@ async function snapshot(db:any,r:any,me:any){
  answers:phase==='answers'?{rounds:D.rounds.map((x,i)=>({title:x.title,image:x.image,answer:x.answer,evidence:x.evidence,cards:x.cards.map(({id,title})=>({id,title})),shares:releasesFor(i),systemDecision:decisionFor(i)})),epilogue:D.epilogue,reflection:D.reflection,theology:D.theology}:null};
 }
 async function limited(db:any,req:Request,suffix:string,max:number){const ip=req.headers.get('cf-connecting-ip')||req.headers.get('x-real-ip')||'local';const key=await hash(`${ip}:${suffix}:${Math.floor(now()/900000)}`);const v=await db.prepare('INSERT INTO game_rate(id,count) VALUES(?,1) ON CONFLICT(id) DO UPDATE SET count=count+1 RETURNING count').bind(key).first();if(v.count>max)throw new GameError('操作較頻繁，請稍後再試',429);}
-export async function handle(req:Request,db:any,sheet?:{url?:string;secret?:string}){try{
+async function adminReport(db:D1Database,code?:string,page=0){
+ if(code){
+  const r=await room(db,code);
+  const reports=await db.batch([
+   db.prepare('SELECT id,name,role_id AS roleId,joined_at AS joinedAt,last_seen AS lastSeen FROM game_members WHERE room_id=? ORDER BY joined_at').bind(r.id),
+   db.prepare('SELECT member_id AS memberId,round,body,evidence,at FROM game_notes WHERE room_id=? ORDER BY round,at').bind(r.id),
+   db.prepare("SELECT member_id AS memberId,kind,phase,round,step,at FROM game_visits WHERE room_id=? UNION ALL SELECT member_id,kind,CASE WHEN kind='intro' THEN 'intro' ELSE 'round' END,round,'share',at FROM game_progress WHERE room_id=? ORDER BY at DESC LIMIT 101 OFFSET ?").bind(r.id,r.id,page*100)
+  ]);
+  return {code,name:r.name,phase:r.phase,members:reports[0].results,notes:reports[1].results,events:reports[2].results.slice(0,100),more:reports[2].results.length>100};
+ }
+ const result=await db.prepare(`SELECT r.code,r.name,r.phase,r.capacity,r.round,r.step,r.created_at AS createdAt,
+  (SELECT count(*) FROM game_members m WHERE m.room_id=r.id) AS players
+  FROM game_rooms r ORDER BY r.created_at DESC,r.id DESC LIMIT 31 OFFSET ?`).bind(page*30).all();
+ return {rooms:result.results.slice(0,30),more:result.results.length>30};
+}
+async function recordVisit(db:D1Database,room:{id:string},member:{id:string},kind:string,state:{phase:string;round:number;step:string}){
+ await db.prepare('INSERT INTO game_visits(id,room_id,member_id,kind,phase,round,step,at) VALUES(?,?,?,?,?,?,?,?)')
+  .bind(rid(),room.id,member.id,kind,state.phase,state.round,state.step,now()).run();
+}
+export async function handle(req:Request,db:any,sheet?:{url?:string;secret?:string},adminPassword?:string){try{
  if(!db)throw new GameError('小組服務正在準備，請稍後再試',503);
  const u=new URL(req.url),path=u.pathname.replace(/^\/api\/game\/?/,'');
  if(req.method==='POST'){
   const origin=req.headers.get('origin');if(origin&&origin!==u.origin||req.headers.get('sec-fetch-site')==='cross-site')throw new GameError('請從遊戲頁面操作',403);
   if(!req.headers.get('content-type')?.includes('application/json'))throw new GameError('請傳送JSON資料',415);
   if(+(req.headers.get('content-length')||0)>10000)throw new GameError('內容太長',413);
+ }
+ if(req.method==='POST'&&path==='admin'){
+  if(!adminPassword)throw new GameError('管理者功能尚未啟用',503);
+  await limited(db,req,'admin',60);
+  const raw=await req.text();
+  if(raw.length>4000)throw new GameError('內容太長',413);
+  const body=JSON.parse(raw);
+  if(typeof body.password!=='string'||body.password.length>128)throw new GameError('請輸入管理密碼',401);
+  const [actual,expected]=await Promise.all([hash(body.password),hash(adminPassword)]);
+  const mismatch=[...actual].reduce((n,ch,i)=>n|(ch.charCodeAt(0)^expected.charCodeAt(i)),0);
+  if(mismatch){
+   await limited(db,req,'admin-failure',5);
+   throw new GameError('管理密碼不正確',401);
+  }
+  const page=Number(body.page??0);
+  if(!Number.isSafeInteger(page)||page<0||page>100000)throw new GameError('頁次不正確');
+  return json(await adminReport(db,body.code?cleanCode(body.code):undefined,page));
  }
  if(req.method==='POST'&&(path==='create'||path==='join')){
   await limited(db,req,path,30);const raw=await req.text();if(raw.length>10000)throw new GameError('內容太長',413);const b=JSON.parse(raw),name=cleanName(b.name),secret=token(),id=rid(),t=now();let r;
@@ -79,7 +115,9 @@ export async function handle(req:Request,db:any,sheet?:{url?:string;secret?:stri
    r=await room(db,cleanCode(b.code));if(r.capacity===1)throw new GameError('這是個人闖關',409);if(r.phase!=='lobby')throw new GameError('這組已經開始，請原組員使用原裝置恢復連線',409);
    try{const result=await db.prepare("INSERT INTO game_members(id,room_id,token_hash,name,joined_at,last_seen) SELECT ?,?,?,?,?,? WHERE EXISTS(SELECT 1 FROM game_rooms WHERE id=? AND phase='lobby' AND (SELECT count(*) FROM game_members WHERE room_id=?)<capacity)").bind(id,r.id,await hash(secret),name,t,t,r.id,r.id).run();if(!result.meta.changes)throw new GameError('這個小組已額滿或已經開始',409);}catch(e:any){if(e instanceof GameError)throw e;if(String(e).includes('UNIQUE'))throw new GameError('組內已有這個暱稱，請換一個',409);throw e;}
   }
-  return json({token:secret,code:r.code,snapshot:await snapshot(db,r,{id})},201);
+  const state=await snapshot(db,r,{id});
+  try{await recordVisit(db,r,{id},'play',state.room);}catch(error){console.error('game_visit_error',String(error));}
+  return json({token:secret,code:r.code,snapshot:state},201);
  }
  if(req.method==='GET'&&path==='groups'){
   const setCode=cleanCode(u.searchParams.get('code'));
@@ -90,7 +128,13 @@ export async function handle(req:Request,db:any,sheet?:{url?:string;secret?:stri
   return json({groups:groups.results});
  }
  if(req.method==='GET'&&path==='state'){
-  const r=await room(db,cleanCode(u.searchParams.get('code'))),m=await auth(db,r,req);await advance(db,r.id);await syncSheet(db,r.id,m.id,sheet);return json(await snapshot(db,r,m));
+  const r=await room(db,cleanCode(u.searchParams.get('code'))),m=await auth(db,r,req);await advance(db,r.id);await syncSheet(db,r.id,m.id,sheet);
+  const state=await snapshot(db,r,m);
+  const visit=u.searchParams.get('visit');
+  if(visit==='play'||visit==='review'){
+   try{await recordVisit(db,r,m,visit,state.room);}catch(error){console.error('game_visit_error',String(error));}
+  }
+  return json(state);
  }
  if(req.method==='POST'&&path==='action'){
   const raw=await req.text();if(raw.length>10000)throw new GameError('內容太長',413);const b=JSON.parse(raw),r=await room(db,cleanCode(b.code)),m=await auth(db,r,req);const scope=(phase:string,step?:string)=>{if(r.phase!==phase||step&&r.step!==step)throw new GameError('小組進度已改變，請重新整理狀態',409);};
