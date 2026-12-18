@@ -1,4 +1,16 @@
-# vinext-starter
+# 麥穗與那隻鞋
+
+[進入線上遊戲](https://ruth-fields-choices-20261215.vocallorikeet4.chatgpt.site/mystery)
+
+路得記社青查經劇本。小組活動可開 1–5 組，每組 4–6 人。玩家填暱稱後各自選角，系統主持三輪、補位並揭曉。個人闖關由系統扮演其餘五個角色。
+
+## 部署與資料
+
+公開遊戲由 Sites 上的 Worker 提供 API，以 D1 儲存房間、角色和每輪紀錄。GitHub 保留原始碼。部署時需提供 D1 的 `DB` 綁定並套用 `drizzle/` 內的遷移。
+
+如需同步 Google 試算表，在試算表綁定的 Apps Script 中安裝 `integrations/GoogleSheets.gs`，設定指令碼屬性 `SPREADSHEET_ID` 與 `SHEETS_SYNC_SECRET`，再部署為以擁有者身分執行的網頁應用程式。將部署的 `/exec` URL 和相同金鑰分別存入網站環境變數 `SHEETS_WEB_APP_URL` 與 `SHEETS_SYNC_SECRET`。金鑰應使用私密環境變數。
+
+## 開發環境
 
 A clean full-stack starter running on [vinext](https://github.com/cloudflare/vinext), with optional Cloudflare D1 and Drizzle support.
 
