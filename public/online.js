@@ -1,6 +1,7 @@
 (function(){
 'use strict';
 const $=s=>document.querySelector(s),screen=$('#screen'),modal=$('#modal'),storageKey='ruth-online-sessions-v1',draftKey='ruth-online-drafts-v1',reviewKey='ruth-online-reviews-v1';
+let adminPassword='';
 const h=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 let sessions={},drafts={},reviews={},active=null,view=null,signature='',polling=false,busy=false,returnFocus=null,toastTimer;
 try{sessions=JSON.parse(localStorage.getItem(storageKey)||'{}')||{};drafts=JSON.parse(localStorage.getItem(draftKey)||'{}')||{};reviews=JSON.parse(localStorage.getItem(reviewKey)||'{}')||{};}catch{}
@@ -10,6 +11,7 @@ function show(t,s){returnFocus=document.activeElement;$('#modalTitle').textConte
 function connection(s){$('#connection').textContent=s;}
 async function api(path,body,credential=active){const init={headers:{},cache:'no-store'};if(credential?.token)init.headers.Authorization='Bearer '+credential.token;if(body!==undefined){init.method='POST';init.headers['Content-Type']='application/json';init.body=JSON.stringify(body);}let response;try{response=await fetch('/api/game/'+path,init);}catch{throw Error('連線中斷，請確認網路後再試。你的角色仍會保留。');}let data;try{data=await response.json();}catch{throw Error('服務暫時無法回應，請稍後再試。');}if(!response.ok){const e=Error(data.error||'操作未完成');e.status=response.status;throw e;}return data;}
 function entry(mode){
+ adminPassword='';
  view=null;
  signature='';
  $('#myRole').hidden=true;
@@ -27,6 +29,8 @@ function entry(mode){
   </div>${reviewSection()}`;
   $('#groupMode').onclick=()=>entry('group');
   $('#soloMode').onclick=()=>entry('solo');
+ }else if(mode==='admin'){
+  adminLogin();
  }else if(mode==='review'){
   screen.innerHTML=hero+'<button class="quiet" id="modeBack">回到模式選擇</button>'+reviewSection(true);
  }else if(mode==='solo'){
@@ -51,6 +55,7 @@ function entry(mode){
   if($('#joinForm'))$('#joinForm').onsubmit=e=>{e.preventDefault();join('join',{code:$('#roomCode').value.trim().toUpperCase(),name:$('#joinName').value});};
   if(eventCode)loadGroups(eventCode,$('#roomPicker'));
  }
+ $('#adminEntry')?.addEventListener('click',()=>entry('admin'));
  $('#reviewAll')?.addEventListener('click',openReview);
  $('#modeBack')?.addEventListener('click',()=>{history.replaceState(null,'','/mystery');entry('menu');});
  document.querySelectorAll('[data-review-game]').forEach(button=>button.onclick=()=>reviewGame(button.dataset.reviewGame));
@@ -65,14 +70,15 @@ function openReview(){
 }
 function reviewSection(expanded=false){
  const games=Object.keys(sessions).filter(k=>/^[A-HJ-NP-Z2-9]{7}$/.test(k))
-  .sort((a,b)=>(reviews[b]?.updated||0)-(reviews[a]?.updated||0));
+  .sort((a,b)=>(reviews[b]?.visitedAt||reviews[b]?.updated||0)-(reviews[a]?.visitedAt||reviews[a]?.updated||0));
  const labels={lobby:'選角中',intro:'開場',round:'進行中',answers:'已完成'};
  return `<section class="o-panel review-panel" id="review"><h2>回顧專區</h2>
-  <p>查看角色、各輪推論和證據。完成的遊戲會保留決策地圖。</p>
+  <p>查看遊戲進度、推論、證據與瀏覽記錄。個人回顧限原瀏覽器查看，管理者可查看各場次的遊戲紀錄。</p>
   ${games.length?`<ul class="review-list">${games.slice(0,expanded?games.length:4).map(code=>{
    const game=reviews[code];
-   return `<li><button class="quiet" data-review-game="${h(code)}"><strong>${h(game?.title||code)}</strong><span>${h(game?.role||'')}${game?.role?' · ':''}${h(labels[game?.phase]||'查看進度')}${game?.phase==='round'?` · 第${game.round+1}輪`:''}</span></button></li>`;
+   return `<li><button class="quiet" data-review-game="${h(code)}"><strong>${h(game?.title||code)}</strong><span>${game?.nickname?h(game.nickname)+' · ':''}${h(game?.role||'')}${game?.role?' · ':''}${h(labels[game?.phase]||'查看進度')}${game?.phase==='round'?` · 第${game.round+1}輪`:''}${game?.visitedAt?' · 最近開啟 '+historyDate(game.visitedAt):''}</span></button></li>`;
   }).join('')}</ul>`:'<p class="smallnote">這個瀏覽器還沒有遊戲紀錄。</p>'}
+  ${expanded?'<p><button class="quiet" id="adminEntry">管理者登入</button></p>':''}
   ${!expanded&&games.length>4?'<button class="quiet" id="reviewAll">看全部紀錄</button>':''}</section>`;
 }
 async function reviewGame(code){
@@ -81,10 +87,10 @@ async function reviewGame(code){
  screen.innerHTML='<p class="loading" id="reviewLoading">正在讀取遊戲紀錄……</p>';
  const loading=$('#reviewLoading');
  try{
-  const data=await api('state?code='+code,undefined,session);
+  const data=await api('state?code='+code+'&visit=review',undefined,session);
   if(!loading.isConnected)return;
   view=data;
-  rememberProgress(data);
+  rememberProgress(data,'review');
   const r=data.room;
   const title=r.mode==='solo'?'個人闖關':r.name;
   const rounds=r.phase==='round'?r.round+1:0;
@@ -93,7 +99,7 @@ async function reviewGame(code){
    <h2>目前的紀錄</h2><p>${h(data.me.name)} · ${h(data.me.role?.name||'尚未選角')}</p>
    ${Array.from({length:rounds},(_,i)=>`<details open><summary>第 ${i+1} 輪推論</summary>${notesHTML(i)}</details>`).join('')}
    ${rounds?'':'<p>尚未提交各輪的推論。</p>'}</section>`}
-   <button class="primary" id="resumeReview">${data.answers?'查看揭曉與思考題':'繼續遊戲'}</button>`;
+   ${historyHTML(reviews[code])}<button class="primary" id="resumeReview">${data.answers?'查看揭曉與思考題':'繼續遊戲'}</button>`;
   $('#backReview').onclick=openReview;
   $('#resumeReview').onclick=()=>restore(code);
   screen.focus({preventScroll:true});
@@ -104,9 +110,87 @@ async function reviewGame(code){
   toast(error.message);
  }
 }
-function rememberProgress(data){
+function adminLogin(){
+ screen.innerHTML=`<button class="quiet" id="adminExit">回到回顧專區</button><form class="entry review-panel" id="adminForm">
+ <h1>管理者登入</h1><label class="field-label" for="adminPassword">管理密碼</label>
+ <input class="input" id="adminPassword" type="password" autocomplete="current-password" maxlength="128" required>
+ <div class="actions"><button class="primary">登入</button></div></form>`;
+ $('#adminExit').onclick=openReview;
+ $('#adminForm').onsubmit=event=>{
+  event.preventDefault();
+  adminPassword=$('#adminPassword').value;
+  adminReport();
+ };
+}
+async function adminReport(code,page=0){
+ const password=adminPassword;
+ const requestMarker=document.createElement('p');
+ requestMarker.className='loading';
+ requestMarker.textContent='正在讀取遊戲紀錄……';
+ screen.replaceChildren(requestMarker);
+ try{
+  const data=await api('admin',{password,code,page},null);
+  if(!requestMarker.isConnected||adminPassword!==password)return;
+  const panel=code?adminRoom(data):`<h1>遊戲管理</h1>
+   ${data.rooms.length?`<ul class="review-list">${data.rooms.map(room=>`<li><button class="quiet" data-admin-room="${h(room.code)}">
+   <strong>${h(room.name)} · ${h(room.code)}</strong><span>${room.players}/${room.capacity} 人 · ${h(progressLabel(room))} · ${historyDate(room.createdAt)}</span></button></li>`).join('')}</ul>`:'<p>目前沒有場次。</p>'}`;
+  screen.innerHTML=`<div class="actions"><button class="quiet" id="adminExit">登出並返回回顧</button>
+   ${code?'<button class="quiet" id="adminBack">所有場次</button>':''}</div>${panel}
+   <div class="actions">${page?'<button class="quiet" id="adminPrev">上一頁</button>':''}
+   ${data.more?'<button class="quiet" id="adminNext">下一頁</button>':''}</div>`;
+  $('#adminExit').onclick=openReview;
+  $('#adminBack')?.addEventListener('click',()=>adminReport());
+  $('#adminPrev')?.addEventListener('click',()=>adminReport(code,page-1));
+  $('#adminNext')?.addEventListener('click',()=>adminReport(code,page+1));
+  document.querySelectorAll('[data-admin-room]').forEach(button=>button.onclick=()=>adminReport(button.dataset.adminRoom));
+  screen.focus();
+ }catch(error){
+  if(!requestMarker.isConnected)return;
+  adminPassword='';
+  adminLogin();
+  toast(error.message);
+ }
+}
+function adminRoom(data){
+ const players=new Map(data.members.map(member=>[member.id,member.name]));
+ const roles={ruth:'路得',naomi:'拿俄米',boaz:'波阿斯',steward:'田間管事',kinsman:'更近的親屬',elder:'城門長老'};
+ return `<h1>${h(data.name)} · ${h(data.code)}</h1>
+ <section class="answer-block"><h2>玩家與角色</h2><ul class="visit-list">${data.members.map(member=>`<li>
+ <strong>${h(member.name)}</strong><span>${h(roles[member.roleId]||'尚未選角')} · 加入於 ${historyDate(member.joinedAt)}</span></li>`).join('')}</ul></section>
+ <section class="answer-block"><h2>提交的推論與證據</h2>${data.notes.length?data.notes.map(note=>`<article class="submitted-note">
+ <h3>第 ${note.round+1} 輪 · ${h(players.get(note.memberId))} · ${historyDate(note.at)}</h3>
+ <p>${h(note.body)}</p><small>依據 ${JSON.parse(note.evidence).map(h).join('、')}</small></article>`).join(''):'<p>尚未有人提交。</p>'}</section>
+ <section class="answer-block"><h2>玩家瀏覽與遊戲進度</h2>
+ ${data.events.length?`<ol class="visit-list">${data.events.map(event=>`<li><time>${historyDate(event.at)}</time>
+ <strong>${h(players.get(event.memberId))}</strong><span>${h(({review:'開啟回顧',play:'開啟遊戲 · '+progressLabel(event),intro:'確認開場',share:'分享第 '+(event.round+1)+' 輪線索'})[event.kind])}</span></li>`).join('')}</ol>`:'<p>尚無瀏覽或進度事件。</p>'}</section>`;
+}
+function historyDate(time){
+ return new Intl.DateTimeFormat('zh-TW',{dateStyle:'short',timeStyle:'short'}).format(time);
+}
+function progressLabel(room){
+ if(room.phase==='round')return `第 ${room.round+1} 輪 · ${room.step==='share'?'角色分享':'閱讀證據與提交推論'}`;
+ return {lobby:'選角',intro:'閱讀開場',answers:'結局與反思'}[room.phase];
+}
+function historyHTML(record){
+ const events=record?.history||[];
+ return `<section class="answer-block" aria-labelledby="historyTitle">
+ <h2 id="historyTitle">遊戲瀏覽記錄</h2>
+ ${events.length?`<ol class="visit-list">${[...events].reverse().map(event=>`<li><time datetime="${new Date(event.at).toISOString()}">${historyDate(event.at)}</time><span>${h(event.label)}</span></li>`).join('')}</ol>`:'<p>這局還沒有瀏覽記錄。</p>'}
+ <p class="smallnote">顯示這個瀏覽器最近 40 筆造訪與進度變化。</p></section>`;
+}
+function rememberProgress(data,visit){
  const r=data.room,previous=reviews[r.code];
- const record={title:r.mode==='solo'?'個人闖關':r.name,role:data.me.role?.name,phase:r.phase,round:r.round,updated:r.changedAt};
+ const step=progressLabel(r);
+ const events=previous?.history||[];
+ const label=visit==='review'?'開啟回顧':visit?'開啟遊戲 · '+step:step;
+ const shouldRecord=visit||previous?.lastStep!==step;
+ const at=Date.now();
+ const record={
+  title:r.mode==='solo'?'個人闖關':r.name,nickname:data.me.name,role:data.me.role?.name,
+  phase:r.phase,round:r.round,updated:r.changedAt,visitedAt:visit?at:previous?.visitedAt,
+  lastStep:visit==='review'?previous?.lastStep:step,
+  history:shouldRecord?[...events,{at,label}].slice(-40):events
+ };
  if(JSON.stringify(previous)===JSON.stringify(record))return;
  reviews[r.code]=record;
  persist();
@@ -159,14 +243,14 @@ async function loadGroups(code,container){
   if(!available)container.insertAdjacentHTML('beforeend','<p class="smallnote">各組已額滿或開場。請確認活動連結，或稍後重新整理。</p>');
  }catch(error){if(container.isConnected)container.innerHTML=`<p class="error">${h(error.message)}</p>`;}
 }
-async function join(type,body){if(busy)return;busy=true;document.querySelectorAll('form button').forEach(b=>b.disabled=true);try{const r=await api(type,body,null);active={code:r.code,token:r.token};sessions[r.code]=active;persist();history.replaceState(null,'','/mystery?room='+r.code);apply(r.snapshot,true);}catch(e){toast(e.message);}finally{busy=false;document.querySelectorAll('form button').forEach(b=>b.disabled=false);}}
-async function restore(code){const session=sessions[code];active=session;if(!session){entry();return;}screen.innerHTML='<p class="loading">正在恢復你的小組與角色……</p>';try{const data=await api('state?code='+code,undefined,session);if(active!==session)return;apply(data,true);history.replaceState(null,'','/mystery?room='+code);}catch(e){if(active!==session)return;if(e.status===401||e.status===404){delete sessions[code];persist();active=null;entry();}else screen.innerHTML=`<p class="error">${h(e.message)}</p><button class="primary" id="retry">重新連線</button>`;$('#retry')?.addEventListener('click',()=>restore(code));toast(e.message);}}
+async function join(type,body){if(busy)return;busy=true;document.querySelectorAll('form button').forEach(b=>b.disabled=true);try{const r=await api(type,body,null);active={code:r.code,token:r.token};sessions[r.code]=active;persist();history.replaceState(null,'','/mystery?room='+r.code);apply(r.snapshot,true,'play');}catch(e){toast(e.message);}finally{busy=false;document.querySelectorAll('form button').forEach(b=>b.disabled=false);}}
+async function restore(code){const session=sessions[code];active=session;if(!session){entry();return;}screen.innerHTML='<p class="loading">正在恢復你的小組與角色……</p>';try{const data=await api('state?code='+code+'&visit=play',undefined,session);if(active!==session)return;apply(data,true,'play');history.replaceState(null,'','/mystery?room='+code);}catch(e){if(active!==session)return;if(e.status===401||e.status===404){delete sessions[code];persist();active=null;entry();}else screen.innerHTML=`<p class="error">${h(e.message)}</p><button class="primary" id="retry">重新連線</button>`;$('#retry')?.addEventListener('click',()=>restore(code));toast(e.message);}}
 async function action(type,extra={}){if(busy||!active)return;const session=active;busy=true;document.querySelectorAll('[data-action],#submitNote,#ready,#claimButton').forEach(b=>b.disabled=true);try{const r=await api('action',{code:active.code,type,round:view?.room.round,...extra},session);if(r.left){delete sessions[session.code];delete reviews[session.code];persist();if(active!==session)return;active=null;history.replaceState(null,'','/mystery');entry();}else if(active===session)apply(r);}catch(e){if(active===session){toast(e.message);await poll(true);}}finally{busy=false;if(view&&active)render(false);}}
 function roleName(id){return view.roles.find(r=>r.id===id)?.name||'尚未選角';}
 function memberPanel(){const r=view.room;return `<section class="o-panel"><h2>同組玩家 ${view.members.length}／${r.capacity}</h2>${view.members.map(m=>`<div class="member"><div><strong>${h(m.name)}${m.id===view.me.id?'（你）':''}</strong><small>${h(roleName(m.roleId))}${m.online?'':' · 暫時離線'}</small></div><span class="state">${r.phase==='lobby'?(m.ready?'已準備':'選角中'):r.phase==='intro'?(m.ack?'已了解':'閱讀中'):r.phase==='round'?(r.step==='share'?(m.shared?'已分享':'準備分享'):(m.submitted?'已提交':'推理中')):'完成'}</span></div>`).join('')}${view.bots.map(b=>`<div class="member"><div><strong>${h(b.name)}</strong><small>系統補位角色</small></div><span class="state">系統帶入資訊</span></div>`).join('')}<p class="smallnote">每位真人都完成目前步驟後，系統會自動帶大家繼續。</p></section>`;}
 function top(){if(view.room.mode==='solo')return '<div class="room-top"><h1>個人闖關</h1></div>';return `<div class="room-top"><div><p class="o-badge">系統主持的小組故事</p><h1>${h(view.room.name)}</h1><p class="room-code">房間代碼<b>${h(view.room.code)}</b></p></div><div class="code-actions"><button class="quiet" id="copyCode">複製代碼</button><button class="quiet" id="copyLink">複製本組邀請</button>${view.room.setCode?`<button class="quiet" id="copyEvent">複製活動連結</button>`:''}</div></div>`;}
 function my(){return view.members.find(m=>m.id===view.me.id);}
-function apply(data,force=false){if(view?.room.code===data.room.code&&data.room.version<view.room.version)return;const next=JSON.stringify(data);connection('已同步');if(next===signature&&!force)return;const phase=view?.room.phase,step=view?.room.step,round=view?.room.round;view=data;signature=next;rememberProgress(data);render(force||phase!==data.room.phase||step!==data.room.step||round!==data.room.round);}
+function apply(data,force=false,visit){if(view?.room.code===data.room.code&&data.room.version<view.room.version)return;const next=JSON.stringify(data);connection('已同步');if(next===signature&&!force)return;const phase=view?.room.phase,step=view?.room.step,round=view?.room.round;view=data;signature=next;rememberProgress(data,visit);render(force||phase!==data.room.phase||step!==data.room.step||round!==data.room.round);}
 function draftId(){return view.room.code+':'+view.me.id+':'+view.room.round;}
 function render(focus=false){if(!view)return;const oldFocus=document.activeElement?.id,selection=oldFocus==='answer'?[$('#answer').selectionStart,$('#answer').selectionEnd]:null,scroll=window.scrollY,r=view.room,me=my();$('#myRole').hidden=!view.me.role;document.body.dataset.phase='result';$('.landscape').style.backgroundImage=`url('/${r.phase==='lobby'?'scenes/07-gate.jpg':r.phase==='answers'?'scenes/08-home.jpg':view.current?.image||'scenes/02-road.jpg'}')`;
  let body='';
