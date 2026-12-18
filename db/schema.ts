@@ -4,3 +4,13 @@ export const members=sqliteTable('game_members',{id:text('id').primaryKey(),room
 export const progress=sqliteTable('game_progress',{roomId:text('room_id').notNull().references(()=>rooms.id,{onDelete:'cascade'}),memberId:text('member_id').notNull().references(()=>members.id,{onDelete:'cascade'}),kind:text('kind').notNull(),round:integer('round').notNull(),at:integer('at').notNull()},t=>[primaryKey({columns:[t.roomId,t.memberId,t.kind,t.round]})]);
 export const notes=sqliteTable('game_notes',{roomId:text('room_id').notNull().references(()=>rooms.id,{onDelete:'cascade'}),memberId:text('member_id').notNull().references(()=>members.id,{onDelete:'cascade'}),round:integer('round').notNull(),body:text('body').notNull(),evidence:text('evidence').notNull(),at:integer('at').notNull(),sheetSyncedAt:integer('sheet_synced_at'),sheetAttemptAt:integer('sheet_attempt_at')},t=>[primaryKey({columns:[t.roomId,t.memberId,t.round]})]);
 export const rate=sqliteTable('game_rate',{id:text('id').primaryKey(),count:integer('count').notNull().default(0)});
+export const visits=sqliteTable('game_visits',{
+ id:text('id').primaryKey(),
+ roomId:text('room_id').notNull().references(()=>rooms.id,{onDelete:'cascade'}),
+ memberId:text('member_id').notNull().references(()=>members.id,{onDelete:'cascade'}),
+ kind:text('kind').notNull(),
+ phase:text('phase').notNull(),
+ round:integer('round').notNull(),
+ step:text('step').notNull(),
+ at:integer('at').notNull(),
+},t=>[index('game_visit_room_at').on(t.roomId,t.at)]);
